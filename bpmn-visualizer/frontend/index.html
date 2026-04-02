@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>BPMN Визуализатор</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: 'Segoe UI', sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+        }
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+            background: white;
+            border-radius: 16px;
+            overflow: hidden;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+        }
+        .header {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 20px 30px;
+        }
+        .upload-area {
+            background: rgba(255,255,255,0.15);
+            border: 2px dashed rgba(255,255,255,0.3);
+            border-radius: 12px;
+            padding: 20px;
+            text-align: center;
+        }
+        .upload-label {
+            display: inline-block;
+            background: white;
+            color: #667eea;
+            padding: 12px 24px;
+            border-radius: 8px;
+            cursor: pointer;
+            font-weight: bold;
+        }
+        input[type="file"] { display: none; }
+        .toolbar {
+            margin-top: 15px;
+            display: flex;
+            gap: 10px;
+            justify-content: center;
+            flex-wrap: wrap;
+        }
+        button {
+            background: rgba(255,255,255,0.2);
+            border: 1px solid rgba(255,255,255,0.3);
+            color: white;
+            padding: 8px 16px;
+            border-radius: 8px;
+            cursor: pointer;
+        }
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+        .canvas-wrapper { height: 600px; background: #f8f9fa; }
+        #canvas { width: 100%; height: 100%; background: white; }
+        .info-panel { padding: 20px 30px; background: #f8f9fa; }
+        #element-details {
+            background: white;
+            padding: 12px;
+            border-radius: 8px;
+            border-left: 4px solid #667eea;
+            font-size: 14px;
+        }
+        .status-message {
+            margin-top: 10px;
+            padding: 10px;
+            border-radius: 8px;
+            display: none;
+        }
+        .status-message.success {
+            display: block;
+            background: #d4edda;
+            color: #155724;
+        }
+        .status-message.error {
+            display: block;
+            background: #f8d7da;
+            color: #721c24;
+        }
+        .empty-state {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            height: 100%;
+            color: #999;
+            flex-direction: column;
+            gap: 15px;
+        }
+    </style>
+    <script src="https://unpkg.com/bpmn-js@17.9.0/dist/bpmn-navigated-viewer.development.js"></script>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1> BPMN Визуализатор</h1>
+            <div class="upload-area">
+                <label for="file-input" class="upload-label"> Выберите BPMN-файл</label>
+                <input type="file" id="file-input" accept=".bpmn,.xml">
+                <div class="toolbar">
+                    <button id="zoom-in" disabled>+ Приблизить</button>
+                    <button id="zoom-out" disabled>- Отдалить</button>
+                    <button id="reset-zoom" disabled>⟳ Сброс</button>
+                    <button id="clear-file" disabled>🗑 Очистить</button>
+                </div>
+            </div>
+        </div>
+        <div class="canvas-wrapper">
+            <div id="canvas">
+                <div class="empty-state">
+                    <p> Нет загруженной диаграммы</p>
+                    <p>Нажмите на кнопку выше, чтобы выбрать BPMN-файл</p>
+                </div>
+            </div>
+        </div>
+        <div class="info-panel">
+            <h3>📋 Информация об элементе</h3>
+            <div id="element-details">Нажмите на любой элемент диаграммы</div>
+            <div id="status" class="status-message"></div>
+        </div>
+    </div>
+
+    <script>
+        let viewer = null;
+        let isDiagramLoaded = false;
+
+        function showStatus(message, type) {
+            const statusDiv = document.getElementById('status');
+            statusDiv.textContent = message;
+            statusDiv.className = `status-message ${type}`;
+            setTimeout(() => {
+                statusDiv.className = 'status-message';
+            }, 5000);
+        }
+
+        function generateBPMNDiagram(xmlString) {
+            if (xmlString.includes('<bpmndi:BPMNEdge')) {
+                return xmlString;
+            }
+            const startEvents = [...xmlString.matchAll(/<startEvent id="([^"]+)"(?:\s+name="([^"]*)")?/g)];
+            const endEvents = [...xmlString.matchAll(/<endEvent id="([^"]+)"(?:\s+name="([^"]*)")?/g)];
+            const tasks = [...xmlString.matchAll(/<task id="([^"]+)"(?:\s+name="([^"]*)")?/g)];
+            const userTasks = [...xmlString.matchAll(/<userTask id="([^"]+)"(?:\s+name="([^"]*)")?/g)];
+            const serviceTasks = [...xmlString.matchAll(/<serviceTask id="([^"]+)"(?:\s+name="([^"]*)")?/g)];
+            const gateways = [...xmlString.matchAll(/<exclusiveGateway id="([^"]+)"(?:\s+name="([^"]*)")?/g)];
+            const parallelGateways = [...xmlString.matchAll(/<parallelGateway id="([^"]+)"(?:\s+name="([^"]*)")?/g)];
+            
+            const sequenceFlows = [...xmlString.matchAll(/<sequenceFlow id="([^"]+)" sourceRef="([^"]+)" targetRef="([^"]+)"(?:\s+name="([^"]*)")?/g)];
+            
+            const allElements = [];
+            
+            for (const e of startEvents) allElements.push({ id: e[1], name: e[2] || 'Старт', type: 'startEvent', width: 36, height: 36 });
+            for (const e of endEvents) allElements.push({ id: e[1], name: e[2] || 'Конец', type: 'endEvent', width: 36, height: 36 });
+            for (const e of tasks) allElements.push({ id: e[1], name: e[2] || 'Задача', type: 'task', width: 100, height: 80 });
+            for (const e of userTasks) allElements.push({ id: e[1], name: e[2] || 'Задача', type: 'userTask', width: 100, height: 80 });
+            for (const e of serviceTasks) allElements.push({ id: e[1], name: e[2] || 'Сервис', type: 'serviceTask', width: 100, height: 80 });
+            for (const e of gateways) allElements.push({ id: e[1], name: e[2] || 'Шлюз', type: 'gateway', width: 50, height: 50 });
+            for (const e of parallelGateways) allElements.push({ id: e[1], name: e[2] || 'Шлюз', type: 'parallelGateway', width: 50, height: 50 });
+            
+            
+            const elementMap = new Map();
+            for (const el of allElements) {
+                elementMap.set(el.id, el);
+            }
+            
+            const incomingCount = new Map();
+            for (const flow of sequenceFlows) {
+                const targetId = flow[3];
+                incomingCount.set(targetId, (incomingCount.get(targetId) || 0) + 1);
+            }
+            
+            const startNodes = allElements.filter(el => !incomingCount.has(el.id));
+            
+            const levels = new Map();
+            const queue = [];
+            
+            for (const node of startNodes) {
+                levels.set(node.id, 0);
+                queue.push(node.id);
+            }
+            
+            while (queue.length > 0) {
+                const currentId = queue.shift();
+                const currentLevel = levels.get(currentId);
+                
+                const outgoing = sequenceFlows.filter(f => f[2] === currentId);
+                
+                for (const flow of outgoing) {
+                    const targetId = flow[3];
+                    if (!levels.has(targetId) || levels.get(targetId) <= currentLevel + 1) {
+                        levels.set(targetId, currentLevel + 1);
+                        queue.push(targetId);
+                    }
+                }
+            }
+            
+            const levelGroups = new Map();
+            for (const el of allElements) {
+                const level = levels.get(el.id) || 0;
+                if (!levelGroups.has(level)) levelGroups.set(level, []);
+                levelGroups.get(level).push(el);
+            }
+            
+            const startX = 80;
+            const stepX = 180;
+            const startY = 250;
+            const verticalStep = 100;
+            
+            const positions = new Map();
+            
+            for (const [level, elements] of levelGroups) {
+                const x = startX + level * stepX;
+                const totalHeight = (elements.length - 1) * verticalStep;
+                let startYOffset = startY - totalHeight / 2;
+                
+                for (let i = 0; i < elements.length; i++) {
+                    const el = elements[i];
+                    let y = startYOffset + i * verticalStep;
+                    
+                    if (el.type === 'task' || el.type === 'userTask' || el.type === 'serviceTask') {
+                        y = y - 20;
+                    } else if (el.type === 'gateway' || el.type === 'parallelGateway') {
+                        y = y - 10;
+                    }
+                    
+                    positions.set(el.id, {
+                        x: x,
+                        y: y,
+                        width: el.width,
+                        height: el.height,
+                        type: el.type,
+                        name: el.name
+                    });
+                }
+            }
+            
+            let diagram = '\n  <bpmndi:BPMNDiagram id="BPMNDiagram_1">\n';
+            diagram += '    <bpmndi:BPMNPlane id="BPMNPlane_1" bpmnElement="Process_1">\n';
+            
+            for (const [id, pos] of positions) {
+                diagram += `      <bpmndi:BPMNShape id="${id}_di" bpmnElement="${id}">\n`;
+                diagram += `        <dc:Bounds x="${pos.x}" y="${pos.y}" width="${pos.width}" height="${pos.height}"/>\n`;
+                diagram += `      </bpmndi:BPMNShape>\n`;
+            }
+            
+            let edgeIndex = 1;
+            
+            for (const flow of sequenceFlows) {
+                const flowId = flow[1];
+                const sourceId = flow[2];
+                const targetId = flow[3];
+                const flowName = flow[4] || '';
+                
+                const sourcePos = positions.get(sourceId);
+                const targetPos = positions.get(targetId);
+                
+                if (sourcePos && targetPos) {
+                    let sourceX = sourcePos.x + sourcePos.width;
+                    let sourceY = sourcePos.y + sourcePos.height / 2;
+                    let targetX = targetPos.x;
+                    let targetY = targetPos.y + targetPos.height / 2;
+                    
+                    
+                    diagram += `      <bpmndi:BPMNEdge id="Edge_${edgeIndex}" bpmnElement="${flowId}">\n`;
+                    diagram += `        <di:waypoint x="${sourceX}" y="${sourceY}"/>\n`;
+                    diagram += `        <di:waypoint x="${targetX}" y="${targetY}"/>\n`;
+                    
+                    
+                    if (flowName && flowName !== '') {
+                        let labelX, labelY;
+                        
+                        
+                        const yDiff = Math.abs(sourcePos.y - targetPos.y);
+                        
+                        if (yDiff < 50) {
+                            labelX = sourceX + (targetX - sourceX) / 2 - 20;
+                            labelY = sourceY + 50;
+                        } 
+                        else if (targetPos.y < sourcePos.y) {
+                            const midX = sourceX + 30;
+                            labelX = midX + 5;
+                            labelY = targetY - 5;
+                        } 
+                        else {
+                            const midX = sourceX + 30;
+                            labelX = midX + 5;
+                            labelY = targetY + 5;
+                        }
+                        
+                        diagram += `        <bpmndi:BPMNLabel>\n`;
+                        diagram += `          <dc:Bounds x="${labelX}" y="${labelY}" width="40" height="14"/>\n`;
+                        diagram += `        </bpmndi:BPMNLabel>\n`;
+                    }
+                    
+                    diagram += `      </bpmndi:BPMNEdge>\n`;
+                    edgeIndex++;
+                }
+            }
+            
+            diagram += '    </bpmndi:BPMNPlane>\n';
+            diagram += '  </bpmndi:BPMNDiagram>\n';
+            
+            
+            const closeDefIndex = xmlString.lastIndexOf('</definitions>');
+            if (closeDefIndex !== -1) {
+                return xmlString.slice(0, closeDefIndex) + diagram + xmlString.slice(closeDefIndex);
+            }
+            
+            return xmlString;
+        }
+
+        
+        
+        async function loadDiagram(xml) {
+            const fixedXml = generateBPMNDiagram(xml);
+            
+            const canvasDiv = document.getElementById('canvas');
+            canvasDiv.innerHTML = '';
+            
+            try {
+                viewer = new BpmnJS({ container: '#canvas' });
+                
+                viewer.on('element.click', (e) => {
+                    const el = e.element;
+                    if (el && el.businessObject) {
+                        const bo = el.businessObject;
+                        const type = bo.$type.replace('bpmn:', '');
+                        let html = `<strong>${bo.name || '(без имени)'}</strong><br>`;
+                        html += `Тип: ${type}<br>`;
+                        html += `ID: ${bo.id}`;
+                        document.getElementById('element-details').innerHTML = html;
+                    }
+                });
+                
+                await viewer.importXML(fixedXml);
+                viewer.get('canvas').zoom('fit-viewport');
+                
+                isDiagramLoaded = true;
+                document.getElementById('zoom-in').disabled = false;
+                document.getElementById('zoom-out').disabled = false;
+                document.getElementById('reset-zoom').disabled = false;
+                document.getElementById('clear-file').disabled = false;
+                showStatus(' Диаграмма успешно загружена!', 'success');
+                document.getElementById('element-details').innerHTML = ' Диаграмма загружена. Нажмите на любой элемент.';
+                
+            } catch (err) {
+                console.error('Ошибка:', err);
+                showStatus(' Ошибка: ' + err.message, 'error');
+                document.getElementById('element-details').innerHTML = ' Ошибка рендеринга BPMN';
+                isDiagramLoaded = false;
+                
+                canvasDiv.innerHTML = `
+                    <div class="empty-state">
+                        <p> Ошибка отображения диаграммы</p>
+                        <p>Проверьте, что файл валидный BPMN 2.0</p>
+                    </div>
+                `;
+            }
+        }
+
+        async function uploadAndLoad(file) {
+            const formData = new FormData();
+            formData.append('file', file);
+            showStatus(` Загрузка файла "${file.name}"...`, 'success');
+            
+            try {
+                const response = await fetch('/api/bpmn/upload', {
+                    method: 'POST',
+                    body: formData
+                });
+                const data = await response.json();
+                
+                if (!response.ok) {
+                    showStatus(` ${data.error}`, 'error');
+                    return false;
+                }
+                
+                showStatus(` Файл загружен: ${data.filename}`, 'success');
+                
+                const diagramResponse = await fetch('/api/bpmn');
+                if (!diagramResponse.ok) {
+                    const error = await diagramResponse.json();
+                    showStatus(` ${error.error}`, 'error');
+                    return false;
+                }
+                
+                const xml = await diagramResponse.text();
+                await loadDiagram(xml);
+                return true;
+                
+            } catch (error) {
+                console.error('Ошибка:', error);
+                showStatus(' Ошибка соединения с сервером', 'error');
+                return false;
+            }
+        }
+
+        async function clearDiagram() {
+            try {
+                const response = await fetch('/api/bpmn/clear', { method: 'POST' });
+                const data = await response.json();
+                
+                if (response.ok) {
+                    showStatus('🗑 Файл удалён', 'success');
+                    isDiagramLoaded = false;
+                    
+                    document.getElementById('zoom-in').disabled = true;
+                    document.getElementById('zoom-out').disabled = true;
+                    document.getElementById('reset-zoom').disabled = true;
+                    document.getElementById('clear-file').disabled = true;
+                    
+                    const canvasDiv = document.getElementById('canvas');
+                    canvasDiv.innerHTML = `
+                        <div class="empty-state">
+                            <p>📄 Нет загруженной диаграммы</p>
+                            <p>Нажмите на кнопку выше, чтобы выбрать BPMN-файл</p>
+                        </div>
+                    `;
+                    document.getElementById('element-details').innerHTML = 'Нажмите на любой элемент диаграммы';
+                    viewer = null;
+                } else {
+                    showStatus(` ${data.error}`, 'error');
+                }
+            } catch (error) {
+                showStatus(' Ошибка при очистке', 'error');
+            }
+        }
+
+        function zoomIn() {
+            if (viewer && isDiagramLoaded) {
+                viewer.get('canvas').zoom(viewer.get('canvas').zoom() * 1.2);
+            }
+        }
+
+        function zoomOut() {
+            if (viewer && isDiagramLoaded) {
+                viewer.get('canvas').zoom(viewer.get('canvas').zoom() * 0.8);
+            }
+        }
+
+        function resetZoom() {
+            if (viewer && isDiagramLoaded) {
+                viewer.get('canvas').zoom('fit-viewport');
+            }
+        }
+
+        document.getElementById('file-input').addEventListener('change', (event) => {
+            const file = event.target.files[0];
+            if (file) {
+                uploadAndLoad(file);
+            }
+            event.target.value = '';
+        });
+
+        document.getElementById('zoom-in').addEventListener('click', zoomIn);
+        document.getElementById('zoom-out').addEventListener('click', zoomOut);
+        document.getElementById('reset-zoom').addEventListener('click', resetZoom);
+        document.getElementById('clear-file').addEventListener('click', clearDiagram);
+        
+        async function checkExistingFile() {
+            try {
+                const response = await fetch('/api/bpmn');
+                if (response.ok) {
+                    const xml = await response.text();
+                    await loadDiagram(xml);
+                    showStatus(' Восстановлена диаграмма', 'success');
+                }
+            } catch (error) {}
+        }
+        
+        checkExistingFile();
+    </script>
+</body>
+</html>
